@@ -819,8 +819,13 @@
     <script>
         // Immediately unregister all Service Workers to wipe any cached app.js
         // so the browser loads the fresh bundle from GitHub/Render immediately.
-        navigator.serviceWorker.getRegistrations().then(rs => rs.forEach(r => r.unregister()));
-    </style>
+        if ("serviceWorker" in navigator) {
+            navigator.serviceWorker
+                .getRegistrations()
+                .then((registrations) => registrations.forEach((registration) => registration.unregister()))
+                .catch(() => { /* ignore */ });
+        }
+    </script>
 
     <style id="mobile-and-logo-override">
       .brand-logo {
