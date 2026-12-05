@@ -113,6 +113,15 @@ QUALITY CHECK BEFORE RETURNING:
 7. Would a native English speaker naturally say this in a normal conversation?
 If not, rewrite it before returning.
 
+FINAL EMOTION CHECK BEFORE RETURNING:
+- News reactions must use "that": "I'm happy to hear that." NEVER "I'm happy to hear this."
+- Casual happy news: "I'm really happy to hear that." Do not use "glad" or "delighted".
+- Direct happy news about the past: "I was happy to hear that."
+- Professional happy news: "I'm pleased to hear that."
+- Direct worry: "This concerns me."
+- Keep the exact emotion word; do not swap "worried" for "bothered" or "happy" for "glad" unless the selected tone truly requires it.
+- Use natural contractions such as "I'm" and "I was" in Casual, Direct, and Professional tones.
+
 Return only the final English version. Do not explain the translation. Do not provide multiple options unless explicitly requested. Do not wrap the answer in quotes or add commentary."""
 
 ENV_KEYS = (
@@ -272,6 +281,9 @@ class ConfigTests(unittest.TestCase):
         self.assertIn('"This concerns me."', prompt)
         self.assertIn('Use "that" instead of "this"', prompt)
         self.assertIn("Avoid overly formal translations", prompt)
+        self.assertIn('NEVER "I\'m happy to hear this."', prompt)
+        self.assertIn('do not swap "worried" for "bothered"', prompt)
+        self.assertIn("Use natural contractions", prompt)
 
     def test_defaults_are_used_when_no_environment_is_set(self):
         with patch.dict(os.environ, {}, clear=False), patch.object(

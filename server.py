@@ -196,6 +196,15 @@ QUALITY CHECK BEFORE RETURNING:
 7. Would a native English speaker naturally say this in a normal conversation?
 If not, rewrite it before returning.
 
+FINAL EMOTION CHECK BEFORE RETURNING:
+- News reactions must use "that": "I'm happy to hear that." NEVER "I'm happy to hear this."
+- Casual happy news: "I'm really happy to hear that." Do not use "glad" or "delighted".
+- Direct happy news about the past: "I was happy to hear that."
+- Professional happy news: "I'm pleased to hear that."
+- Direct worry: "This concerns me."
+- Keep the exact emotion word; do not swap "worried" for "bothered" or "happy" for "glad" unless the selected tone truly requires it.
+- Use natural contractions such as "I'm" and "I was" in Casual, Direct, and Professional tones.
+
 Return only the final English version. Do not explain the translation. Do not provide multiple options unless explicitly requested. Do not wrap the answer in quotes or add commentary."""
 
 # New UI pills map to these values; legacy values stay valid for old clients.
