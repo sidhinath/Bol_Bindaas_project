@@ -869,6 +869,16 @@ class AppHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(ROOT), **kwargs)
 
+    def end_headers(self):
+        # The HTML shell must never be served from a stale browser cache:
+        # otherwise a deploy can keep showing an old (even blank) page.
+        path = self.path.split("?", 1)[0].lower()
+        if path == "/" or path.endswith(".html"):
+            self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+            self.send_header("Pragma", "no-cache")
+            self.send_header("Expires", "0")
+        super().end_headers()
+
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         if path == "/api/health":
