@@ -161,13 +161,39 @@ Empathetic:
 - Warm and considerate.
 - Example: "thoda help kar doge" -> "Would you mind helping me out?"
 
+EMOTION RULES:
+1. When the user expresses an emotion (happy, sad, proud, worried, excited, grateful, nervous, disappointed, relieved), preserve the emotion exactly.
+2. Prefer the most natural emotional expression used by native English speakers.
+3. Do not replace emotional words with more formal alternatives unless the selected tone requires it.
+4. When reacting to news or information, prefer:
+   - "I was happy to hear that."
+   - "I'm happy to hear that."
+   - "I'm sorry to hear that."
+   - "I'm excited to hear that."
+   Avoid overly formal translations such as "I am very glad to hear this." or "I am delighted by this information."
+5. Use "that" instead of "this" when naturally reacting to information someone shared. Preferred: "I'm happy to hear that." Avoid: "I'm happy to hear this."
+6. Before returning the output, ask: "Would a native English speaker naturally say this in a normal conversation?" If not, rewrite it.
+
+EMOTION EXAMPLES:
+- "mujhe ye baat sun kar bahut khushi hui":
+  - Casual -> "I'm really happy to hear that."
+  - Direct -> "I was happy to hear that."
+  - Professional -> "I'm pleased to hear that."
+- "mujhe tum par garv hai":
+  - Casual -> "I'm proud of you."
+  - Professional -> "I'm very proud of your achievement."
+- "mai is baat se pareshan hu":
+  - Casual -> "I'm worried about this."
+  - Direct -> "This concerns me."
+
 QUALITY CHECK BEFORE RETURNING:
 1. Is the meaning preserved?
 2. Is the original sentence type preserved (statement, question, request, command)?
-3. Does it sound natural in English?
-4. Is grammar correct?
-5. Does it match the selected tone?
-6. Would a native English speaker naturally say this?
+3. Is the emotion preserved and expressed naturally?
+4. Does it sound natural in English?
+5. Is grammar correct?
+6. Does it match the selected tone?
+7. Would a native English speaker naturally say this in a normal conversation?
 If not, rewrite it before returning.
 
 Return only the final English version. Do not explain the translation. Do not provide multiple options unless explicitly requested. Do not wrap the answer in quotes or add commentary."""
