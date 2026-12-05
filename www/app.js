@@ -160,7 +160,82 @@ function clearOutput() {
 
 /* ---------- Conversion ---------- */
 
-async function convertToEnglish(stream) {
+function renderStreamingText(text) {
+    if (!text) return;
+    outputText.textContent = text;
+    outputText.classList.remove("is-placeholder");
+    outputCard.classList.remove("is-loading");
+}
+
+function readJsonPayload(response) {
+    const unreadable = () =>
+        new Error("The server sent an unreadable response. Check the server terminal.");
+
+    if (typeof response.json === "function") {
+        return response.json().catch(() => {
+            throw unreadable();
+        });
+    }
+    if (typeof response.text === "function") {
+        return response.text().then((raw) => {
+            try {
+                return JSON.parse(raw);
+            } catch {
+                throw unreadable();
+            }
+        });
+    }
+    return Promise.reject(unreadable());
+}
+
+async function consumeEventStream(response) {
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let fullText = "";
+    let provider = "";
+
+    while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        let boundary;
+        while ((boundary = buffer.indexOf("\n\n")) !== -1) {
+            const block = buffer.slice(0, boundary);
+            buffer = buffer.slice(boundary + 2);
+
+            for (const line of block.split("\n")) {
+                const trimmed = line.trim();
+                if (!trimmed.startsWith("data:")) continue;
+
+                const payload = trimmed.slice(5).trim();
+                if (!payload || payload === "[DONE]") continue;
+
+                let event;
+                try {
+                    event = JSON.parse(payload);
+                } catch {
+                    continue;
+                }
+
+                if (event.error) throw new Error(event.error);
+                if (typeof event.delta === "string" && event.delta) {
+                    fullText += event.delta;
+                    renderStreamingText(fullText);
+                }
+                if (event.provider) provider = event.provider;
+                if (event.done && typeof event.text === "string") {
+                    fullText = event.text;
+                }
+            }
+        }
+    }
+
+    return { text: fullText.trim(), provider };
+}
+
+async function convertToEnglish() {
     const text = inputEl.value.trim();
 
     if (!text) {
@@ -181,15 +256,16 @@ async function convertToEnglish(stream) {
         return;
     }
 
-    // AbortController for 20-second timeout
     const abortCtrl = new AbortController();
-    const timeoutTimeout = setTimeout(() => abortCtrl.abort(), 20000);
+    const timeoutTimeout = setTimeout(() => abortCtrl.abort(), 25000);
 
     setBusy(true);
     startBusyFeedback();
     outputCard.classList.add("is-loading");
     setStatus("Turning your thought into natural English...", "loading");
     setOutputStatus("");
+
+    let completed = false;
 
     try {
         const body = {
@@ -198,46 +274,58 @@ async function convertToEnglish(stream) {
             provider: providerEl.value || "auto"
         };
 
+        // Ask for a stream so the answer starts appearing immediately. Older
+        // servers ignore this and answer with the regular JSON payload.
         const response = await fetch(API_ENDPOINT, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: {
+                "Content-Type": "application/json",
+                "Accept": "text/event-stream"
+            },
             body: JSON.stringify(body),
             signal: abortCtrl.signal
         });
 
+        const contentType = response.headers && typeof response.headers.get === "function"
+            ? (response.headers.get("content-type") || "")
+            : "";
+        const canStream = response.ok &&
+            contentType.includes("text/event-stream") &&
+            response.body &&
+            typeof response.body.getReader === "function";
+
+        let result = "";
+        let usedProvider = "";
+
+        if (canStream) {
+            const streamed = await consumeEventStream(response);
+            result = streamed.text;
+            usedProvider = streamed.provider;
+        } else {
+            const data = await readJsonPayload(response);
+            if (!response.ok) {
+                throw new Error(
+                    data && data.error ? data.error : `Request failed (${response.status}).`
+                );
+            }
+            result = (data.text || data.translation || data.result || data.output || "").trim();
+            usedProvider = data && data.provider ? data.provider : "";
+        }
+
         clearTimeout(timeoutTimeout);
 
-        // Standard JSON mode: parse clean JSON payload from server (no stream wrapper needed).
-        let raw;
-        try {
-            raw = await response.text();
-        } catch {
-            throw new Error("The server sent an unreadable response. Check the server terminal.");
-        }
-
-        let data;
-        try {
-            data = JSON.parse(raw);
-        } catch {
-            throw new Error("The server sent an unreadable response. Check the server terminal.");
-        }
-
-        if (!response.ok) {
-            throw new Error(data && data.error ? data.error : `Request failed (${response.status}).`);
-        }
-
-        const result = (data.text || data.translation || data.result || data.output || "").trim();
         if (!result) {
             throw new Error("The conversion came back empty. Please try again.");
         }
 
+        completed = true;
         currentOutput = result;
         outputText.textContent = result;
         outputText.classList.remove("is-placeholder");
+        outputCard.classList.remove("is-loading");
         [copyBtn, listenBtn, clearBtn].forEach((button) => { button.disabled = false; });
 
         // Show which provider actually answered (Auto may have fallen back).
-        const usedProvider = data && data.provider ? data.provider : "";
         if (providerBadge) {
             providerBadge.textContent = usedProvider
                 ? `Powered by ${PROVIDER_LABELS[usedProvider] || usedProvider}`
@@ -245,11 +333,15 @@ async function convertToEnglish(stream) {
             providerBadge.hidden = !usedProvider;
         }
 
-        setStatus(`Done!`, "success");
+        setStatus(`Done in ${elapsedSeconds()}s — here is your English version.`, "success");
         return;
     } catch (error) {
-        // Surface exact JS error on screen so nothing fails silently
-        setStatus("JS Error: " + error.message, "error");
+        if (!completed) {
+            outputText.textContent = PLACEHOLDER;
+            outputText.classList.add("is-placeholder");
+        }
+        // Surface the exact error on screen so nothing fails silently.
+        setStatus(error.message, "error");
     } finally {
         clearTimeout(timeoutTimeout);
         stopBusyFeedback();

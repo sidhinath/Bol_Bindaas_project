@@ -863,8 +863,308 @@ def call_ai(
     raise last_error
 
 
+# ---------------------------------------------------------------------------
+# Streaming translation
+#
+# Streaming cuts perceived latency dramatically: the browser shows the first
+# words in a fraction of a second instead of waiting 1-3s for the full answer.
+# The non-streaming JSON route stays available for older clients.
+# ---------------------------------------------------------------------------
+
+STREAM_CONTENT_TYPE = "text/event-stream; charset=utf-8"
+STREAM_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+
+def iter_sse_payloads(response):
+    """Yield the ``data:`` payload of every Server-Sent Event in a response."""
+    for raw_line in response:
+        line = raw_line.decode("utf-8", errors="replace").strip()
+        if not line or line.startswith(":"):
+            continue
+        if line.startswith("data:"):
+            payload = line[5:].strip()
+            if payload:
+                yield payload
+
+
+def stream_gemini(text: str, tone: str, model: str):
+    """Yield translated text fragments from Gemini's SSE endpoint."""
+    body = json.dumps(
+        build_payload(PROVIDER_GEMINI, text, tone),
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    endpoint = (
+        f"{CONFIG['base_url'].rstrip('/')}/models/{model}:streamGenerateContent?alt=sse"
+    )
+    request = urllib.request.Request(
+        endpoint,
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": STREAM_USER_AGENT,
+            "x-goog-api-key": CONFIG["key"],
+        },
+        method="POST",
+    )
+
+    label = "Gemini"
+    started = time.monotonic()
+    log(f"{label} stream request: model={model} endpoint={endpoint}")
+
+    try:
+        with urllib.request.urlopen(request, timeout=GEMINI_TIMEOUT_SECONDS) as response:
+            log(
+                f"{label} stream open: model={model} "
+                f"status={getattr(response, 'status', None)}"
+            )
+            for payload in iter_sse_payloads(response):
+                if payload == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(payload)
+                except json.JSONDecodeError:
+                    log(f"{label} stream skipped non-JSON chunk: {payload}")
+                    continue
+                for candidate in chunk.get("candidates") or []:
+                    for part in (candidate.get("content") or {}).get("parts") or []:
+                        piece = part.get("text")
+                        if piece:
+                            yield piece
+        log(
+            f"{label} stream complete: model={model} "
+            f"elapsed_seconds={time.monotonic() - started:.2f}"
+        )
+    except urllib.error.HTTPError as error:
+        raw_body = error.read().decode("utf-8", errors="replace")
+        status = error.code
+        headers = dict(error.headers.items()) if error.headers else {}
+        temporary = status in TEMPORARY_STATUS_CODES
+        log(
+            f"{label} stream HTTP error: status={status} "
+            f"elapsed_seconds={time.monotonic() - started:.2f} body={raw_body}"
+        )
+        raise ApiError(
+            503 if status in (429, 503) else 502,
+            f"{label} HTTP {status}: {error_message_from_body(raw_body)}",
+            retryable=status in RETRYABLE_STATUS_CODES,
+            overload=temporary,
+            headers=headers,
+            switch_provider=temporary,
+        ) from error
+    except (urllib.error.URLError, TimeoutError) as error:
+        elapsed = time.monotonic() - started
+        log(
+            f"{label} stream connection error: elapsed_seconds={elapsed:.2f} "
+            f"error={error!r}"
+        )
+        raise ApiError(
+            504,
+            f"{label} connection error after {elapsed:.2f}s: "
+            f"{getattr(error, 'reason', error)!r}",
+            retryable=True,
+            overload=True,
+            switch_provider=True,
+        ) from error
+
+
+def stream_chat(provider: str, text: str, tone: str):
+    """Yield translated text fragments from an OpenAI-compatible SSE stream."""
+    label = PROVIDER_LABELS.get(provider, provider.title())
+    payload = build_payload(provider, text, tone)
+    payload["stream"] = True
+    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    endpoint = (
+        f"{provider_setting(provider, 'base_url').rstrip('/')}/chat/completions"
+    )
+    headers = {
+        "Content-Type": "application/json",
+        "User-Agent": STREAM_USER_AGENT,
+        "Authorization": f"Bearer {provider_key(provider)}",
+    }
+    if provider == PROVIDER_OPENROUTER:
+        headers["HTTP-Referer"] = "https://bol-bindaas-project.onrender.com"
+        headers["X-Title"] = "BolBindaas"
+
+    request = urllib.request.Request(endpoint, data=body, headers=headers, method="POST")
+    started = time.monotonic()
+    log(
+        f"{label} stream request: provider={provider} "
+        f"model={provider_setting(provider, 'model')} endpoint={endpoint}"
+    )
+
+    try:
+        with urllib.request.urlopen(request, timeout=GEMINI_TIMEOUT_SECONDS) as response:
+            log(
+                f"{label} stream open: provider={provider} "
+                f"status={getattr(response, 'status', None)}"
+            )
+            for raw_payload in iter_sse_payloads(response):
+                if raw_payload == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(raw_payload)
+                except json.JSONDecodeError:
+                    continue
+                for choice in chunk.get("choices") or []:
+                    piece = (choice.get("delta") or {}).get("content")
+                    if piece:
+                        yield piece
+        log(
+            f"{label} stream complete: provider={provider} "
+            f"elapsed_seconds={time.monotonic() - started:.2f}"
+        )
+    except urllib.error.HTTPError as error:
+        raw_body = error.read().decode("utf-8", errors="replace")
+        status = error.code
+        headers_log = dict(error.headers.items()) if error.headers else {}
+        temporary = status in TEMPORARY_STATUS_CODES
+        log(
+            f"{label} stream HTTP error: status={status} "
+            f"elapsed_seconds={time.monotonic() - started:.2f} body={raw_body}"
+        )
+        raise ApiError(
+            503 if status in (429, 503) else 502,
+            f"{label} HTTP {status}: {error_message_from_body(raw_body)}",
+            retryable=status in RETRYABLE_STATUS_CODES,
+            overload=temporary,
+            headers=headers_log,
+            switch_provider=temporary,
+        ) from error
+    except (urllib.error.URLError, TimeoutError) as error:
+        elapsed = time.monotonic() - started
+        log(
+            f"{label} stream connection error: elapsed_seconds={elapsed:.2f} "
+            f"error={error!r}"
+        )
+        raise ApiError(
+            504,
+            f"{label} connection error after {elapsed:.2f}s: "
+            f"{getattr(error, 'reason', error)!r}",
+            retryable=True,
+            overload=True,
+            switch_provider=True,
+        ) from error
+
+
+def stream_provider(provider: str, text: str, tone: str):
+    """Yield fragments from one provider."""
+    if provider == PROVIDER_GEMINI:
+        yield from stream_gemini(text, tone, model_for_attempt(1))
+    else:
+        yield from stream_chat(provider, text, tone)
+
+
+def stream_ai(text: str, tone: str, timings: dict, provider: str | None = None):
+    """Stream a translation, falling back to the next provider on failure."""
+    overall_started = time.monotonic()
+    requested = normalize_provider(
+        provider if provider is not None else CONFIG.get("provider", PROVIDER_AUTO)
+    )
+    chain = provider_chain(requested)
+    available = [name for name in chain if provider_key(name)]
+    log(
+        f"Stream provider chain: requested={requested} "
+        f"chain={','.join(chain)} configured={','.join(available) or 'none'}"
+    )
+
+    if not available:
+        if requested in (PROVIDER_AUTO, PROVIDER_GROQ):
+            message = (
+                "Groq API key is not configured. Add GROQ_API_KEY to .env and restart "
+                "the server (or set it in the hosting platform)."
+            )
+        else:
+            env = PROVIDER_DEFAULTS[requested]["key_env"]
+            message = (
+                f"{PROVIDER_LABELS[requested]} API key is not configured. "
+                f"Add {env} to .env and restart the server."
+            )
+        raise ApiError(503, message)
+
+    last_error = None
+    for index, name in enumerate(available):
+        produced = False
+        try:
+            for piece in stream_provider(name, text, tone):
+                produced = True
+                yield piece
+        except ApiError as error:
+            timings[f"{name}_ms"] = round(
+                (time.monotonic() - overall_started) * 1000
+            )
+            last_error = error
+            log(
+                f"Stream provider failed: provider={name} status={error.status} "
+                f"produced={produced} switch_provider={error.switch_provider}"
+            )
+            if produced or not error.switch_provider:
+                raise
+
+            # If Gemini is the only provider and the fast model is busy, try its
+            # lighter fallback model once before giving up.
+            fallback = CONFIG.get("fallback_model")
+            is_last = index + 1 >= len(available)
+            if (
+                not produced
+                and is_last
+                and name == PROVIDER_GEMINI
+                and fallback
+                and fallback != CONFIG.get("model")
+            ):
+                log(
+                    f"Gemini stream retry: model={fallback} "
+                    f"(primary model busy)"
+                )
+                try:
+                    for piece in stream_gemini(text, tone, fallback):
+                        produced = True
+                        yield piece
+                except ApiError as fallback_error:
+                    last_error = fallback_error
+                    raise
+                timings["provider"] = name
+                timings["total_ms"] = round(
+                    (time.monotonic() - overall_started) * 1000
+                )
+                timings[f"{name}_ms"] = timings["total_ms"]
+                log(
+                    f"Stream provider success: provider={name} "
+                    f"model={fallback} total_ms={timings['total_ms']}"
+                )
+                return
+
+            if index + 1 < len(available):
+                log(
+                    f"Stream provider switch: {PROVIDER_LABELS.get(name, name)} -> "
+                    f"{PROVIDER_LABELS.get(available[index + 1], available[index + 1])}"
+                )
+            continue
+
+        timings["provider"] = name
+        timings["total_ms"] = round((time.monotonic() - overall_started) * 1000)
+        timings[f"{name}_ms"] = timings.get(
+            f"{name}_ms", timings["total_ms"]
+        )
+        log(
+            f"Stream provider success: provider={name} "
+            f"total_ms={timings['total_ms']}"
+        )
+        return
+
+    if last_error is None:
+        last_error = ApiError(503, "No AI provider is available. Please try again.")
+    raise last_error
+
+
 class AppHandler(SimpleHTTPRequestHandler):
     """Serve static files, plus /api/health and POST /api/convert."""
+
+    # HTTP/1.1 lets us use chunked transfer encoding for live SSE streaming.
+    protocol_version = "HTTP/1.1"
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(ROOT), **kwargs)
@@ -943,6 +1243,10 @@ class AppHandler(SimpleHTTPRequestHandler):
             self.send_json(400, {"error": "Unknown tone selection."})
             return
 
+        if "text/event-stream" in (self.headers.get("Accept") or "").lower():
+            self.stream_convert(text.strip(), tone, requested_provider)
+            return
+
         timings = {}
         try:
             result = call_ai(text.strip(), tone, timings, provider=requested_provider)
@@ -969,6 +1273,70 @@ class AppHandler(SimpleHTTPRequestHandler):
             f"output_chars={len(result)}"
         )
         self.send_json(200, {"text": result, "provider": provider})
+
+    def stream_convert(self, text: str, tone: str, requested_provider: str) -> None:
+        """Stream translation fragments to the browser as Server-Sent Events."""
+        self.send_response(200)
+        self.send_header("Content-Type", STREAM_CONTENT_TYPE)
+        self.send_header("Cache-Control", "no-cache, no-transform")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Transfer-Encoding", "chunked")
+        for name, value in CORS_HEADERS.items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.close_connection = True
+
+        started = time.monotonic()
+        timings: dict = {}
+        collected: list[str] = []
+
+        try:
+            for piece in stream_ai(text, tone, timings, provider=requested_provider):
+                collected.append(piece)
+                self.send_stream_event({"delta": piece})
+
+            result = "".join(collected).strip()
+            if not result:
+                raise ApiError(502, "The conversion came back empty. Please try again.")
+
+            provider = timings.get("provider", "")
+            self.send_stream_event(
+                {"done": True, "text": result, "provider": provider}
+            )
+            log(
+                f"/api/convert stream completed: status=200 "
+                f"total_ms={round((time.monotonic() - started) * 1000)} "
+                f"provider={provider} output_chars={len(result)}"
+            )
+        except ApiError as error:
+            log(
+                f"/api/convert stream failed: status={error.status} "
+                f"total_ms={round((time.monotonic() - started) * 1000)} "
+                f"message={error.message}"
+            )
+            self.send_stream_event({"error": error.message})
+        except OSError:
+            # The client navigated away or closed the tab mid-stream.
+            log("/api/convert stream client disconnected")
+        except Exception as error:  # noqa: BLE001 - debugging live failures
+            log_exception("Unexpected /api/convert stream error", error)
+            self.send_stream_event(
+                {"error": str(error) if DEBUG else "Internal server error."}
+            )
+        finally:
+            try:
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+            except OSError:
+                # The client may have navigated away mid-stream.
+                pass
+
+    def send_stream_event(self, payload: dict) -> None:
+        """Write one SSE event using HTTP/1.1 chunked framing."""
+        data = f"data: {json.dumps(payload, ensure_ascii=False)}\n\n".encode("utf-8")
+        chunk = f"{len(data):X}\r\n".encode("ascii") + data + b"\r\n"
+        self.wfile.write(chunk)
+        self.wfile.flush()
 
     def elapsed_ms(self) -> int:
         started = getattr(self, "request_started", None)

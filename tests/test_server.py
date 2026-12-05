@@ -1228,6 +1228,41 @@ class HandlerIntegrationTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(data, {"status": "ok"})
 
+    def test_convert_endpoint_streams_sse_events(self):
+        def fake_stream(provider, text, tone):
+            yield "Hello"
+            yield " world"
+
+        payload = {"text": "kya hal chal hai", "tone": "direct"}
+        request = urllib.request.Request(
+            self.base_url + "/api/convert",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "text/event-stream",
+            },
+            method="POST",
+        )
+
+        with patch.object(server, "stream_provider", fake_stream):
+            with urllib.request.urlopen(request, timeout=10) as response:
+                self.assertEqual(response.status, 200)
+                self.assertEqual(
+                    response.headers.get("Content-Type"),
+                    "text/event-stream; charset=utf-8",
+                )
+                body = response.read().decode("utf-8")
+
+        events = [
+            json.loads(line[5:].strip())
+            for line in body.splitlines()
+            if line.startswith("data:")
+        ]
+        self.assertEqual("".join(event.get("delta", "") for event in events), "Hello world")
+        self.assertEqual(
+            events[-1], {"done": True, "text": "Hello world", "provider": "gemini"}
+        )
+
     def test_convert_endpoint_works_end_to_end_against_mock_gemini(self):
         status, body = self.send_request(
             "/api/convert",

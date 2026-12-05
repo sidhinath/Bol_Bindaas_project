@@ -96,6 +96,33 @@ const DEFAULT_RESPONSE = () => ({
   json: async () => ({ text: "Today I am feeling a little low." }),
 });
 
+function streamResponse(events) {
+  const payload = events
+    .map((event) => `data: ${JSON.stringify(event)}\n\n`)
+    .join("");
+  let sent = false;
+
+  return {
+    ok: true,
+    status: 200,
+    headers: {
+      get: (name) =>
+        name.toLowerCase() === "content-type"
+          ? "text/event-stream; charset=utf-8"
+          : null,
+    },
+    body: {
+      getReader: () => ({
+        read: async () => {
+          if (sent) return { done: true, value: undefined };
+          sent = true;
+          return { done: false, value: new TextEncoder().encode(payload) };
+        },
+      }),
+    },
+  };
+}
+
 function loadApp(options = {}) {
   const elements = Object.fromEntries(ELEMENT_IDS.map((id) => [id, makeElement(id)]));
   const fetchCalls = [];
@@ -148,6 +175,9 @@ function loadApp(options = {}) {
       clipboard: { writeText: async () => {} },
     },
     fetch: async (url, init) => {
+      if (url === "/api/health") {
+        return { ok: true, status: 200, json: async () => ({ status: "ok" }) };
+      }
       fetchCalls.push({ url, init });
       const respond = options.response || DEFAULT_RESPONSE;
       return respond(fetchCalls.length - 1, fetchCalls.at(-1));
@@ -156,6 +186,8 @@ function loadApp(options = {}) {
     clearTimeout,
     setInterval,
     clearInterval,
+    AbortController,
+    TextDecoder,
     console,
   };
   sandbox.globalThis = sandbox;
@@ -267,6 +299,31 @@ test("successful conversion posts trimmed text and tone, then shows English", as
   assert.equal(elements.convertBtn.disabled, false);
   assert.equal(elements.providerBadge.hidden, false);
   assert.equal(elements.providerBadge.textContent, "Powered by Gemini");
+});
+
+test("streaming response updates the output with each fragment", async () => {
+  const { elements, fetchCalls } = loadApp({
+    response: () =>
+      streamResponse([
+        { delta: "What's " },
+        { delta: "up?" },
+        { done: true, text: "What's up?", provider: "gemini" },
+      ]),
+  });
+  elements.inputText.value = "kya hal chal hai";
+
+  await fire(elements.convertBtn, "click");
+
+  assert.equal(fetchCalls[0].url, "/api/convert");
+  assert.equal(fetchCalls[0].init.headers.Accept, "text/event-stream");
+  assert.equal(elements.outputText.textContent, "What's up?");
+  assert.equal(elements.outputText.classList.contains("is-placeholder"), false);
+  assert.equal(elements.copyBtn.disabled, false);
+  assert.equal(elements.providerBadge.textContent, "Powered by Gemini");
+  assert.match(
+    elements.status.textContent,
+    /^Done in \d+\.\ds — here is your English version\.$/
+  );
 });
 
 test("Capacitor runtime posts to the deployed Render endpoint", async () => {
