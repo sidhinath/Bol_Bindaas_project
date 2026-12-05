@@ -118,6 +118,101 @@ function elapsedSeconds() {
     return ((Date.now() - requestStartedAt) / 1000).toFixed(1);
 }
 
+/* ---------- Background prefetch ----------
+   Translation can take a few seconds. After the user pauses typing, start the
+   conversion quietly in the background so clicking Convert can answer at once.
+   Failures stay silent; Convert simply makes a normal request. */
+
+const PREFETCH_DELAY_MS = 650;
+const PREFETCH_TTL_MS = 2 * 60 * 1000;
+const PREFETCH_MAX_ENTRIES = 12;
+const prefetchCache = new Map();
+const prefetchInFlight = new Map();
+let prefetchTimer = null;
+
+function conversionKey(text) {
+    return `${providerEl.value || "auto"}|${toneEl.value}|${text}`;
+}
+
+function cachedTranslation(key) {
+    const entry = prefetchCache.get(key);
+    if (!entry) return null;
+    if (Date.now() - entry.at > PREFETCH_TTL_MS) {
+        prefetchCache.delete(key);
+        return null;
+    }
+    return entry;
+}
+
+function rememberTranslation(key, result, provider) {
+    prefetchCache.delete(key);
+    prefetchCache.set(key, { result, provider: provider || "", at: Date.now() });
+    while (prefetchCache.size > PREFETCH_MAX_ENTRIES) {
+        prefetchCache.delete(prefetchCache.keys().next().value);
+    }
+}
+
+async function prefetchTranslation() {
+    const text = inputEl.value.trim();
+    if (text.length < 4 || !navigator.onLine) return;
+
+    const key = conversionKey(text);
+    if (cachedTranslation(key) || prefetchInFlight.has(key)) return;
+    if (prefetchInFlight.size >= 2) return;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20000);
+    const promise = fetch(API_ENDPOINT, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            text,
+            tone: toneEl.value,
+            provider: providerEl.value || "auto"
+        }),
+        signal: controller.signal
+    })
+        .then(async (response) => {
+            const data = await readJsonPayload(response);
+            if (!response.ok) {
+                throw new Error(
+                    data && data.error ? data.error : `Request failed (${response.status}).`
+                );
+            }
+            const result = (data.text || data.translation || data.result || data.output || "").trim();
+            if (result) rememberTranslation(key, result, data.provider || "");
+        })
+        .catch(() => {
+            // Background failures are silent; Convert will retry normally.
+        })
+        .finally(() => {
+            clearTimeout(timer);
+            prefetchInFlight.delete(key);
+        });
+
+    prefetchInFlight.set(key, promise);
+}
+
+function schedulePrefetch() {
+    clearTimeout(prefetchTimer);
+    prefetchTimer = setTimeout(prefetchTranslation, PREFETCH_DELAY_MS);
+}
+
+function showConversionResult(result, provider) {
+    currentOutput = result;
+    outputText.textContent = result;
+    outputText.classList.remove("is-placeholder");
+    outputCard.classList.remove("is-loading");
+    [copyBtn, listenBtn, clearBtn].forEach((button) => { button.disabled = false; });
+
+    if (providerBadge) {
+        providerBadge.textContent = provider
+            ? `Powered by ${PROVIDER_LABELS[provider] || provider}`
+            : "";
+        providerBadge.hidden = !provider;
+    }
+}
+
 function setupTonePills() {
     if (!toneEl.value) toneEl.value = DEFAULT_TONE;
 
@@ -131,12 +226,14 @@ function setupTonePills() {
             toneEl.value = pill.dataset.tone;
             pills.forEach((other) => other.classList.toggle("is-active", other === pill));
             setStatus(`${pill.textContent.trim()} tone selected.`, "idle");
+            schedulePrefetch();
         });
     });
 }
 
 function clearInput() {
     if (listening && recognition) recognition.stop();
+    clearTimeout(prefetchTimer);
     inputEl.value = "";
     baseText = "";
     finalTranscript = "";
@@ -256,6 +353,14 @@ async function convertToEnglish() {
         return;
     }
 
+    // If a background prefetch already finished, answer instantly.
+    const ready = cachedTranslation(conversionKey(text));
+    if (ready) {
+        showConversionResult(ready.result, ready.provider);
+        setStatus("Done — here is your English version.", "success");
+        return;
+    }
+
     const abortCtrl = new AbortController();
     const timeoutTimeout = setTimeout(() => abortCtrl.abort(), 25000);
 
@@ -319,19 +424,7 @@ async function convertToEnglish() {
         }
 
         completed = true;
-        currentOutput = result;
-        outputText.textContent = result;
-        outputText.classList.remove("is-placeholder");
-        outputCard.classList.remove("is-loading");
-        [copyBtn, listenBtn, clearBtn].forEach((button) => { button.disabled = false; });
-
-        // Show which provider actually answered (Auto may have fallen back).
-        if (providerBadge) {
-            providerBadge.textContent = usedProvider
-                ? `Powered by ${PROVIDER_LABELS[usedProvider] || usedProvider}`
-                : "";
-            providerBadge.hidden = !usedProvider;
-        }
+        showConversionResult(result, usedProvider);
 
         setStatus(`Done in ${elapsedSeconds()}s — here is your English version.`, "success");
         return;
@@ -410,6 +503,7 @@ function listenOutput() {
 
 function clearAll() {
     if (listening && recognition) recognition.stop();
+    clearTimeout(prefetchTimer);
     inputEl.value = "";
     baseText = "";
     finalTranscript = "";
@@ -551,10 +645,14 @@ wakeServer();
 
 inputEl.addEventListener("focus", wakeServer);
 
-inputEl.addEventListener("input", updateCounter);
+inputEl.addEventListener("input", () => {
+    updateCounter();
+    schedulePrefetch();
+});
 inputEl.addEventListener("keydown", (event) => {
     if ((event.ctrlKey || event.metaKey) && event.key === "Enter") convertToEnglish();
 });
+providerEl.addEventListener("change", schedulePrefetch);
 convertBtn.addEventListener("click", convertToEnglish);
 inputClearBtn.addEventListener("click", clearInput);
 copyBtn.addEventListener("click", copyOutput);

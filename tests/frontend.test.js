@@ -225,6 +225,23 @@ test("initial UI state is reset and ready", () => {
   assert.equal(elements.tone.value, "direct");
 });
 
+test("background prefetch makes the next conversion instant", async () => {
+  const { elements, fetchCalls } = loadApp();
+  elements.inputText.value = "aaj mera mood thoda off hai";
+
+  await fire(elements.inputText, "input");
+  await new Promise((resolve) => setTimeout(resolve, 800));
+
+  assert.equal(fetchCalls.length, 1);
+  assert.equal(fetchCalls[0].url, "/api/convert");
+
+  await fire(elements.convertBtn, "click");
+
+  assert.equal(fetchCalls.length, 1); // served from cache, no second request
+  assert.equal(elements.outputText.textContent, "Today I am feeling a little low.");
+  assert.equal(elements.status.textContent, "Done — here is your English version.");
+});
+
 test("tone pills set the selected tone and active state", async () => {
   const { elements, tonePills } = loadApp({
     tonePills: ["casual", "professional", "polite", "direct", "empathetic"],
