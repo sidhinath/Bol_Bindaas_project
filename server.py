@@ -129,8 +129,12 @@ RULES:
 
 SENTENCE TYPE — CRITICAL:
 - Never convert a request or question into a command.
-- "tum mera kapda dhul dogi" is a request/question -> "Can you wash my clothes?"
-- "mera kapda dhul do" is a command -> "Wash my clothes."
+- Identify the sentence type before translating, and keep it in the output.
+- Statement: "aaj mera mood thoda off hai" -> "I'm feeling a little low today."
+- Question: "tum kal college jaoge?" -> "Are you going to college tomorrow?"
+- Request: "tum mera kapda dhul dogi" -> "Can you wash my clothes?"
+- Request: "kal meeting me aa jana" -> "Please attend the meeting tomorrow."
+- Command: "mera kapda dhul do" -> "Wash my clothes."
 - This applies to every tone, including Direct.
 
 TONE RULES:
@@ -150,6 +154,8 @@ Direct:
 - Concise and straightforward, but preserve the original sentence type.
 - Command example: "mera kapda dhul do" -> "Wash my clothes."
 - Request example: "tum mera kapda dhul dogi" -> "Can you wash my clothes?" (NOT "Wash my clothes.")
+- Request example: "kal meeting me aa jana" -> "Please attend the meeting tomorrow." (NOT "Be at the meeting tomorrow.")
+- Question example: "tum kal college jaoge?" -> "Are you going to college tomorrow?"
 
 Empathetic:
 - Warm and considerate.
