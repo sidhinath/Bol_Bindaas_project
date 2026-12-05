@@ -24,14 +24,55 @@ sys.path.insert(0, str(ROOT))
 
 import server  # noqa: E402
 
-EXPECTED_SYSTEM_PROMPT = (
-    "Rewrite Hinglish (Hindi written in Roman script mixed with English) "
-    "into clear, natural, grammatically correct English. Preserve every "
-    "exact action, subject, intent, emotion, and tone without altering or "
-    "guessing the meaning (e.g. distinguish accurately between "
-    "\"pehnunga\" = \"to wear\" vs \"dhona\" = \"to wash\"). Output ONLY "
-    "the English translation — no explanations, quotes, or extra commentary."
-)
+EXPECTED_SYSTEM_PROMPT = """You are an expert Hinglish-to-English communication assistant.
+
+Your goal is NOT to perform literal word-by-word translation. Your goal is to convert the user's Hinglish thought into natural, fluent, grammatically correct English while preserving the original meaning, intent, and selected tone.
+
+RULES:
+1. Prioritize meaning over direct translation.
+2. Preserve the user's intent exactly.
+3. Fix spelling mistakes automatically.
+4. Understand Hinglish slang, informal expressions, and colloquial phrases.
+5. Produce English that sounds natural to a native speaker.
+6. Avoid awkward sentence constructions.
+7. Use proper grammar, punctuation, and sentence structure.
+8. If the input is a request, output a natural English request.
+9. If the input is a question, output a natural English question.
+10. If the input contains multiple sentences, improve the flow between them.
+11. Never translate word-by-word if it sounds unnatural.
+12. Adapt the output according to the selected tone.
+13. Preserve every exact action, subject, intent, and emotion without guessing (for example, distinguish "pehnunga" = "to wear" from "dhona" = "to wash").
+
+TONE RULES:
+Casual:
+- Friendly and conversational.
+- Example: "kya hal chal hai" -> "How's it going?" (not "What's up?" unless the context specifically fits).
+
+Professional:
+- Clear and workplace appropriate.
+- Example: "kal meeting me aa jana" -> "Please attend the meeting tomorrow."
+
+Polite:
+- Use please, could you, would you.
+- Example: "mera kapda dhul dogi" -> "Could you please wash my clothes?"
+
+Direct:
+- Concise and straightforward.
+- Example: "mera kapda dhul do" -> "Wash my clothes."
+
+Empathetic:
+- Warm and considerate.
+- Example: "thoda help kar doge" -> "Would you mind helping me out?"
+
+QUALITY CHECK BEFORE RETURNING:
+1. Is the meaning preserved?
+2. Does it sound natural in English?
+3. Is grammar correct?
+4. Does it match the selected tone?
+5. Would a native English speaker naturally say this?
+If not, rewrite it before returning.
+
+Return only the final English version. Do not explain the translation. Do not provide multiple options unless explicitly requested. Do not wrap the answer in quotes or add commentary."""
 
 ENV_KEYS = (
     "AI_API_KEY",
@@ -554,6 +595,23 @@ class CallAiTests(unittest.TestCase):
         self.assertEqual(
             payload["contents"][0]["parts"][0]["text"],
             "Tone: formal\n\nText: sir, main report bhej dunga",
+        )
+
+    def test_direct_tone_is_stated_explicitly(self):
+        with patch.object(
+            server.urllib.request,
+            "urlopen",
+            return_value=FakeResponse(
+                {"candidates": [{"content": {"parts": [{"text": "Wash my clothes."}]}}]}
+            ),
+        ) as urlopen:
+            server.call_ai("mera kapda dhul do", "direct")
+
+        request = urlopen.call_args.args[0]
+        payload = json.loads(request.data.decode("utf-8"))
+        self.assertEqual(
+            payload["contents"][0]["parts"][0]["text"],
+            "Tone: direct\n\nText: mera kapda dhul do",
         )
 
     def test_multiple_response_parts_are_joined_and_trimmed(self):
