@@ -1173,7 +1173,7 @@ class AppHandler(SimpleHTTPRequestHandler):
         # The HTML shell must never be served from a stale browser cache:
         # otherwise a deploy can keep showing an old (even blank) page.
         path = self.path.split("?", 1)[0].lower()
-        if path == "/" or path.endswith(".html"):
+        if path == "/" or path.endswith((".html", ".js")):
             self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
             self.send_header("Pragma", "no-cache")
             self.send_header("Expires", "0")
